@@ -20,15 +20,14 @@ pre{direction:ltr;text-align:left;font-size:11px;background:#16202B;color:#cfe;p
 <body>
 <div class="box">
   <h1>قراءة رقم الشاصي عبر OBD-II</h1>
-  <span class="hint">ترسل أوامر قراءة فقط (معلومات المركبة)، ولا تحتوي على أي أمر لمسح الأعطال أو البرمجة.</span>
-  <span class="hint">١) ركّب الجهاز في منفذ OBD وشغّل الإشعال بدون تشغيل المحرك. ٢) اضغط «اتصال وقراءة» واختر الجهاز من القائمة.</span>
-  <div class="row" id="stRow" hidden><span>الرقم المتواجد على المركبة (من الأداة)</span><b id="stamp" style="font-family:Menlo,Consolas,monospace"></b></div>
+  <span class="hint">١) ركّب الجهاز في منفذ OBD وشغّل الإشعال بدون تشغيل المحرك. ٢) اضغط «اتصال وقراءة» واختر الجهاز من القائمة. ٣) اضغط «إرسال الرقم للمطابقة».</span>
+  <div class="row" id="stRow" hidden><span>الرقم المتواجد على المركبة</span><b id="stamp" style="font-family:Menlo,Consolas,monospace"></b></div>
   <button id="go" type="button">اتصال وقراءة</button>
   <div id="st" aria-live="polite"></div>
   <div class="vin" id="vin"></div>
   <div id="match" style="font-weight:700;text-align:center"></div>
   <div id="acts" style="display:flex;gap:8px;flex-wrap:wrap" hidden>
-    <button id="toTool" type="button" style="flex:1" hidden>إرجاع النتيجة للأداة</button>
+    <button id="toTool" type="button" style="flex:1" hidden>إرسال الرقم للمطابقة</button>
     <button id="copy" type="button" style="flex:1;background:#fff;color:#1E4E79">نسخ الرقم</button>
   </div>
   <span class="hint" id="actMsg" aria-live="polite"></span>

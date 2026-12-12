@@ -146,20 +146,24 @@ async function go(){
     st('جارٍ الاتصال…');
     const server=await device.gatt.connect();
     const services=await server.getPrimaryServices();
-    let nt=null;
+    let nts=[];
+    const PREF_N=['0000fff1','0000ffe1','00002af0'], PREF_W=['0000fff2','0000ffe1','00002af1'];
+    const pick=(arr,pref)=>arr.find(c=>pref.some(u=>c.uuid.startsWith(u)))||arr[0];
     for(const sv of services){
       log('service '+sv.uuid);
       let chars=[]; try{ chars=await sv.getCharacteristics(); }catch(e){}
-      let n=null,w=null;
+      const ns=[],ws=[];
       for(const c of chars){
         const p=c.properties; log('  char '+c.uuid+' '+(p.notify?'N':'')+(p.indicate?'I':'')+(p.write?'W':'')+(p.writeWithoutResponse?'w':''));
-        if(!n&&(p.notify||p.indicate)) n=c;
-        if(!w&&(p.write||p.writeWithoutResponse)) w=c;
+        if(p.notify||p.indicate) ns.push(c);
+        if(p.write||p.writeWithoutResponse) ws.push(c);
       }
-      if(n&&w){ nt=n; wr=w; break; }   // قناة الاستقبال والإرسال من نفس الخدمة
+      if(ns.length&&ws.length){ nts=ns; wr=pick(ws,PREF_W); break; }   // قناة الاستقبال والإرسال من نفس الخدمة
     }
-    if(!nt||!wr){ st('اتصل بالجهاز لكن لم يُعثر على قناة البيانات. أرسل لي السجل التقني.'); return; }
-    await nt.startNotifications(); nt.addEventListener('characteristicvaluechanged',onData);
+    if(!nts.length||!wr){ st('اتصل بالجهاز لكن لم يُعثر على قناة البيانات. أرسل لي السجل التقني.'); return; }
+    // الاشتراك في كل قنوات الاستقبال (بعض الأجهزة ترد على قناة غير الأولى)
+    for(const c of nts){ try{ await c.startNotifications(); c.addEventListener('characteristicvaluechanged',onData); log('  listen '+c.uuid.slice(4,8)); }catch(e){ log('  listen fail '+c.uuid.slice(4,8)); } }
+    log('  write '+wr.uuid.slice(4,8));
     st('جارٍ تهيئة الجهاز…');
     await send('ATZ',6000); await send('ATE0'); await send('ATL0'); await send('ATS0'); await send('ATH0'); await send('ATSP0');
     st('جارٍ قراءة رقم الشاصي من المركبة…');

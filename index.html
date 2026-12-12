@@ -38,7 +38,7 @@ pre{direction:ltr;overflow-wrap:anywhere;text-align:left;font-size:11px;backgrou
   <div class="row" hidden><span>الجهاز</span><b id="dev">—</b></div>
   <div class="row"><span>التاريخ والوقت</span><b id="ts">—</b></div>
   <div id="ecus" style="display:flex;flex-direction:column;gap:4px"></div>
-  <details><summary class="hint">السجل التقني (أرسله لي إذا ما اشتغلت)</summary><pre id="log"></pre></details>
+  <details><summary class="hint">السجل التقني</summary><pre id="log"></pre></details>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -162,7 +162,7 @@ async function go(){
       }
       if(ns.length&&ws.length){ nts=ns; wr=pick(ws,PREF_W); break; }   // قناة الاستقبال والإرسال من نفس الخدمة
     }
-    if(!nts.length||!wr){ st('اتصل بالجهاز لكن لم يُعثر على قناة البيانات. أرسل لي السجل التقني.'); return; }
+    if(!nts.length||!wr){ st('اتصل بالجهاز لكن لم يُعثر على قناة البيانات. صوّر «السجل التقني» وأرسله لمسؤول الأداة.'); return; }
     // الاشتراك في كل قنوات الاستقبال (بعض الأجهزة ترد على قناة غير الأولى)
     for(const c of nts){ try{ await c.startNotifications(); c.addEventListener('characteristicvaluechanged',onData); log('  listen '+c.uuid.slice(4,8)); }catch(e){ log('  listen fail '+c.uuid.slice(4,8)); } }
     log('  write '+wr.uuid.slice(4,8));
@@ -181,7 +181,7 @@ async function go(){
     }
     if(vin){ $('vin').hidden=false; $('vin').textContent=vin; st('تمت قراءة الرقم ✓'); LAST={vin, ecus:[], proto:$('proto').textContent, dev:$('dev').textContent, ts:$('ts').textContent}; showActs(); showMatch(); }
     else if(/NO DATA|UNABLE|ERROR|STOPPED/.test(r)){ st('المركبة لم تستجب لطلب رقم الشاصي (قد لا تدعمه). تأكد أن الإشعال شغّال وأعد المحاولة.'); }
-    else st('لم يُستخرج رقم من الرد. أرسل لي السجل التقني.');
+    else st('لم يُستخرج رقم من الرد. صوّر «السجل التقني» وأرسله لمسؤول الأداة.');
   }catch(e){
     log('ERROR: '+e); st(String(e).indexOf('cancel')>=0?'أُلغي اختيار الجهاز.':'تعذّر الاتصال: '+e.message);
   }finally{

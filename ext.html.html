@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>قارئ OBD – قراءة موسّعة (تجريبي)</title>
+<style>
+[hidden]{display:none!important}
+body{font-family:Tahoma,'Segoe UI',sans-serif;background:#F2F4F6;color:#16202B;margin:0;padding:16px;line-height:1.6}
+.box{max-width:600px;margin:0 auto;background:#fff;border:1px solid #D8DEE5;border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:20px;margin:0}
+.warn{background:#FFF4D6;border:1px solid #E6C66A;color:#6A4B00;border-radius:8px;padding:8px 10px;font-size:13px;font-weight:700}
+.hint{font-size:13px;color:#5B6776}
+label{font-size:14px;font-weight:700}
+input{font-family:Menlo,Consolas,monospace;font-size:18px;letter-spacing:.04em;direction:ltr;text-align:center;padding:10px;border:1px solid #C9D2DC;border-radius:8px;width:100%;box-sizing:border-box;text-transform:uppercase}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;font-weight:700;padding:12px;border-radius:8px;border:1px solid #1E4E79;background:#1E4E79;color:#fff;flex:1;min-width:140px}
+button.alt{background:#fff;color:#1E4E79}
+button.stop{background:#A3262A;border-color:#A3262A}
+button:disabled{opacity:.45}
+#st{font-weight:700}
+#prog{height:6px;background:#E3E8EE;border-radius:4px;overflow:hidden}
+#prog>div{height:100%;width:0;background:#1E4E79;transition:width .2s}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid #E3E8EE;padding:6px 4px;text-align:right;vertical-align:top}
+td.v{font-family:Menlo,Consolas,monospace;direction:ltr;text-align:left;overflow-wrap:anywhere;font-size:12.5px}
+td.ok{color:#1E7A4C;font-weight:700} td.bad{color:#A3262A;font-weight:700}
+.mm{background:#A3262A;color:#fff;border-radius:3px;padding:0 1px}
+#sum{font-weight:700}
+pre{direction:ltr;overflow-wrap:anywhere;text-align:left;font-size:11px;background:#16202B;color:#cfe;padding:10px;border-radius:8px;max-height:300px;overflow:auto;white-space:pre-wrap;margin:0}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>قراءة رقم الشاصي من وحدات المركبة</h1>
+  <div class="warn">نسخة تجريبية للتحقق فقط – لا تُستخدم في القضايا. الأوامر قراءة فقط ولا تغيّر شيئاً في المركبة.</div>
+  <span class="hint">ركّب الجهاز وشغّل الإشعال بدون تشغيل المحرك (في الكهربائية: وضع Ready أو Power ON والمركبة واقفة). «اتصال وقراءة» = القراءة العادية. «قراءة موسّعة» = تسأل وحدات المركبة الأخرى عن رقم الشاصي (قد تستغرق حتى دقيقتين).</span>
+  <label for="stamp">الرقم المتواجد على المركبة (اختياري للمطابقة)</label>
+  <input id="stamp" maxlength="17" autocomplete="off" spellcheck="false" placeholder="أدخل الرقم">
+  <div class="btns">
+    <button id="go" type="button">اتصال وقراءة</button>
+    <button id="ext" type="button" class="alt">قراءة موسّعة</button>
+    <button id="stop" type="button" class="stop" hidden>إيقاف</button>
+  </div>
+  <div id="st" aria-live="polite"></div>
+  <div id="prog" hidden><div></div></div>
+  <div id="sum" aria-live="polite"></div>
+  <table id="tbl" hidden><thead><tr><th>الوحدة</th><th>العنوان</th><th>الرقم</th><th>المطابقة</th></tr></thead><tbody></tbody></table>
+  <div class="btns" id="acts" hidden><button id="copy" type="button" class="alt">نسخ النتائج</button></div>
+  <span class="hint" id="actMsg" aria-live="polite"></span>
+  <details><summary class="hint">السجل التقني</summary><pre id="log"></pre></details>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const log=t=>{$('log').textContent+=t+'\n';};
+const st=t=>{$('st').textContent=t;};
+const SERVICES=['0000fff0-0000-1000-8000-00805f9b34fb','0000ffe0-0000-1000-8000-00805f9b34fb','000018f0-0000-1000-8000-00805f9b34fb','0000ffb0-0000-1000-8000-00805f9b34fb','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const VINRE=/^[A-HJ-NPR-Z0-9]{17}$/;
+let wr=null, buf='', waiter=null, device=null, busy=false, stopFlag=false, proto='';
+const RESULTS=new Map();   // key: response header -> {name, addr, vin, src}
+
+// ---------- اتصال البلوتوث وأوامر ELM327 ----------
+function onData(e){ buf+=new TextDecoder().decode(e.target.value);
+  if(buf.indexOf('>')>=0&&waiter){ const out=buf.replace('>',''); buf=''; const w=waiter; waiter=null; w(out); } }
+function send(cmd,ms,quiet){
+  return new Promise(async res=>{
+    buf=''; waiter=res;
+    setTimeout(()=>{ if(waiter===res){ waiter=null; res(buf+' [TIMEOUT]'); } }, ms||4000);   // مهلة هذا الأمر فقط
+    const data=new TextEncoder().encode(cmd+'\r');
+    for(let i=0;i<data.length;i+=20){ const ch=data.slice(i,i+20); if(wr.properties.writeWithoutResponse) await wr.writeValueWithoutResponse(ch); else await wr.writeValue(ch); }
+    if(!quiet) log('> '+cmd);
+  }).then(r=>{ if(!quiet||/62F190|62 F1 90/i.test(r.replace(/\s/g,''))) log((quiet?'> '+cmd+'\n':'')+'< '+r.replace(/\r/g,' | ').trim()); return r; });
+}
+async function connect(){
+  if(wr&&device&&device.gatt.connected) return true;
+  if(!navigator.bluetooth){ st('هذا الجهاز لا يدعم البلوتوث من المتصفح. استخدم أندرويد مع Chrome.'); return false; }
+  st('اختر جهاز OBD من القائمة…');
+  device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+  log('device: '+device.name);
+  st('جارٍ الاتصال بالجهاز…');
+  const server=await device.gatt.connect();
+  const services=await server.getPrimaryServices();
+  const PREF_W=['0000fff2','0000ffe1','00002af1']; let nts=[];
+  for(const sv of services){
+    log('service '+sv.uuid);
+    let chars=[]; try{ chars=await sv.getCharacteristics(); }catch(e){}
+    const ns=[],ws=[];
+    for(const c of chars){ const p=c.properties; log('  char '+c.uuid.slice(4,8)+' '+(p.notify?'N':'')+(p.indicate?'I':'')+(p.write?'W':'')+(p.writeWithoutResponse?'w':''));
+      if(p.notify||p.indicate) ns.push(c); if(p.write||p.writeWithoutResponse) ws.push(c); }
+    if(ns.length&&ws.length){ nts=ns; wr=ws.find(c=>PREF_W.some(u=>c.uuid.startsWith(u)))||ws[0]; break; }
+  }
+  if(!nts.length||!wr){ st('اتصل بالجهاز لكن لم يُعثر على قناة البيانات. صوّر «السجل التقني» وأرسله لمسؤول الأداة.'); return false; }
+  for(const c of nts){ try{ await c.startNotifications(); c.addEventListener('characteristicvaluechanged',onData); }catch(e){ log('listen fail '+c.uuid.slice(4,8)); } }
+  st('جارٍ تهيئة الجهاز…');
+  await send('ATZ',6000); await send('ATE0'); await send('ATL0'); await send('ATS0'); await send('ATH0'); await send('ATSP0');
+  return true;
+}
+
+// ---------- تحليل الردود ----------
+function hexTxt(hex){ let t=''; for(let i=0;i+1<hex.length;i+=2){ const c=parseInt(hex.substr(i,2),16); t+=(c>=48&&c<=57)||(c>=65&&c<=90)?String.fromCharCode(c):'.'; } return t; }
+function hexToVin(hex){ const m=hexTxt(hex).match(/[A-HJ-NPR-Z0-9]{17}/); return m?m[0]:null; }
+// يجمع إطارات CAN (مع إظهار العنوان) حسب العنوان، ويعيد البيانات الكاملة لكل وحدة
+function frames(raw){
+  const by={};
+  raw.toUpperCase().split(/[\r\n]+/).map(l=>l.replace(/\s+/g,'')).filter(Boolean).forEach(l=>{
+    let h,d;
+    if(/^18DA[0-9A-F]{4}/.test(l)){ h=l.slice(0,8); d=l.slice(8); }
+    else if(/^[0-7][0-9A-F]{2}[0-9A-F]{2,}/.test(l)){ h=l.slice(0,3); d=l.slice(3); }
+    else return;
+    if(!/^[0-9A-F]+$/.test(d)) return;
+    const t=d[0];
+    if(t==='0'){ const n=parseInt(d[1],16); by[h]=(by[h]||'')+d.slice(2,2+n*2); }
+    else if(t==='1'){ by[h]=(by[h]||'')+d.slice(4); }
+    else if(t==='2'){ by[h]=(by[h]||'')+d.slice(2); }
+  });
+  return by;
+}
+function nameOf(h){
+  const n={'7E8':'وحدة المحرك (ECM)','7E9':'وحدة ناقل الحركة (TCM)'}[h];
+  if(n) return n;
+  if(h.length===8){ const s=h.slice(6); if(s==='10') return 'وحدة المحرك (ECM)'; if(s==='18') return 'وحدة ناقل الحركة (TCM)'; return 'وحدة 0x'+s; }
+  return 'وحدة 0x'+h;
+}
+function addResult(h,vin,src){
+  if(!vin||!VINRE.test(vin)) return false;
+  const k=h+'|'+src;
+  if(!RESULTS.has(k)){ RESULTS.set(k,{name:nameOf(h),addr:h,vin,src}); render(); }
+  return true;   // وُجد رقم (جديد أو سبق تسجيله)
+}
+// ردود خدمة الانبعاثات 09 02
+function takeMode09(raw){ const by=frames(raw); let n=0; for(const h in by){ const p=by[h]; const i=p.indexOf('4902'); if(i>=0){ if(addResult(h,hexToVin(p.slice(i+6)),'09 02')) n++; } } return n; }
+// ردود خدمة القراءة القياسية 22 F190
+function takeF190(raw){ const by=frames(raw); let n=0; for(const h in by){ const p=by[h]; const i=p.indexOf('62F190'); if(i>=0){ if(addResult(h,hexToVin(p.slice(i+6)),'22 F190')) n++; } } return n; }
+
+// ---------- العرض ----------
+function stampVal(){ const v=$('stamp').value.toUpperCase().replace(/[\s\-]/g,''); return VINRE.test(v)?v:''; }
+function cmpHtml(v,s){ if(!s) return v; return [...v].map((c,i)=>c===s[i]?c:'<span class="mm">'+c+'</span>').join(''); }
+function render(){
+  const s=stampVal(), rows=[...RESULTS.values()];
+  $('tbl').hidden=!rows.length; $('acts').hidden=!rows.length;
+  const tb=$('tbl').tBodies[0]; tb.innerHTML='';
+  rows.forEach(r=>{
+    const tr=document.createElement('tr');
+    const ok=s?r.vin===s:null;
+    let diff=''; if(s&&!ok){ const d=[]; for(let i=0;i<17;i++) if(r.vin[i]!==s[i]) d.push(i+1); diff=(d.length===1?' الخانة ':' الخانات ')+d.join(' و '); }
+    tr.innerHTML='<td>'+r.name+'<br><span class="hint">'+r.src+'</span></td><td class="v">'+r.addr+'</td><td class="v">'+cmpHtml(r.vin,s)+'</td><td class="'+(ok===null?'':ok?'ok':'bad')+'">'+(ok===null?'—':ok?'✓ مطابق':'✗ غير مطابق'+diff)+'</td>';
+    tb.appendChild(tr);
+  });
+  const uniq=new Set(rows.map(r=>r.vin));
+  let t='';
+  if(rows.length){
+    t='عدد الوحدات التي ردّت برقم الشاصي: '+new Set(rows.map(r=>r.addr)).size+'. ';
+    t+=uniq.size===1?'الوحدات متفقة على رقم واحد.':'تنبيه: الوحدات غير متفقة (عدد الأرقام المختلفة: '+uniq.size+').';
+    if(s){ const bad=rows.filter(r=>r.vin!==s).length; t+=bad?' '+bad+' من القراءات غير مطابقة للرقم المتواجد على المركبة.':' كلها مطابقة للرقم المتواجد على المركبة.'; }
+  }
+  $('sum').textContent=t; $('sum').style.color=rows.length&&(uniq.size>1||(s&&rows.some(r=>r.vin!==s)))?'#A3262A':'#1E7A4C';
+}
+$('stamp').addEventListener('input',render);
+function prog(p){ $('prog').hidden=p==null; if(p!=null) $('prog').firstElementChild.style.width=Math.round(p*100)+'%'; }
+function setBusy(b,ext){ busy=b; $('go').disabled=b; $('ext').disabled=b; $('stop').hidden=!(b&&ext); if(!b) prog(null); }
+
+// ---------- القراءة العادية ----------
+async function standardRead(){
+  st('جارٍ قراءة رقم الشاصي من المركبة…');
+  await send('ATH0');
+  let r=await send('0902',10000);
+  if(/SEARCHING/.test(r)&&!/49/.test(r)) r=await send('0902',10000);
+  proto=(await send('ATDPN')).replace(/[^0-9A-F]/gi,'').replace(/^A(?=[0-9A-C]$)/,'').slice(-1);
+  log('protocol: '+proto);
+  await send('ATH1');
+  const r2=await send('0902',10000);
+  let n=takeMode09(r2);
+  if(!n){ // بعض الأجهزة لا تعرض العنوان مع 0902: نأخذ الرقم من الرد الأول
+    const m=hexToVin(r.toUpperCase().replace(/[^0-9A-F\r\n]/g,'').split(/[\r\n]+/).map(l=>l.replace(/^(0:|[0-9A-F]:)/,'').replace(/^4902[0-9A-F]{2}/,'')).join(''));
+    if(m) n=addResult('7E8',m,'09 02')?1:0;
+  }
+  return {n,r};
+}
+$('go').addEventListener('click',async()=>{
+  if(busy) return; setBusy(true,false);
+  try{
+    if(!(await connect())) return;
+    const {n,r}=await standardRead();
+    if(n) st('تمت القراءة العادية ✓ – يمكنك الضغط على «قراءة موسّعة» لسؤال الوحدات الأخرى.');
+    else if(/NO DATA|UNABLE|ERROR|STOPPED/.test(r)) st('المركبة لم تستجب للقراءة العادية. جرّب «قراءة موسّعة».');
+    else st('لم يُستخرج رقم من الرد. جرّب «قراءة موسّعة»، أو صوّر «السجل التقني».');
+  }catch(e){ log('ERROR: '+e); st(/cancel/i.test(String(e))?'أُلغي اختيار الجهاز.':'تعذّر الاتصال: '+e.message); }
+  finally{ setBusy(false); }
+});
+
+// ---------- القراءة الموسّعة ----------
+const is29=()=>proto==='7'||proto==='9';
+const isCan=()=>/^[6-9]$/.test(proto);
+async function funcF190_11(){ await send('ATCP18'); await send('ATSH7DF'); await send('ATCF700'); await send('ATCM700'); await send('ATST4B'); return takeF190(await send('22F190',6000)); }
+async function funcF190_29(){ await send('ATCP18'); await send('ATSHDB33F1'); await send('ATCF18DAF100'); await send('ATCM1FFFFF00'); await send('ATST4B'); return takeF190(await send('22F190',6000)); }
+async function sweep11(){
+  await send('ATCF700'); await send('ATCM700'); await send('ATST19');
+  const ids=[]; for(let i=0x7E0;i<=0x7E7;i++) ids.push(i); for(let i=0x700;i<=0x7DE;i++) ids.push(i); for(let i=0x7F0;i<=0x7F7;i++) ids.push(i);
+  let n=0;
+  for(let k=0;k<ids.length&&!stopFlag;k++){
+    const id=ids[k].toString(16).toUpperCase();
+    st('جارٍ سؤال وحدات المركبة (العناوين القصيرة) '+(k+1)+'/'+ids.length+'…'); prog((k+1)/ids.length);
+    await send('ATSH'+id,1500,true);
+    n+=takeF190(await send('22F190',2500,true));
+  }
+  return n;
+}
+async function sweep29(){
+  await send('ATCP18'); await send('ATCF18DAF100'); await send('ATCM1FFFFF00'); await send('ATST19');
+  let n=0;
+  for(let x=0;x<=0xFF&&!stopFlag;x++){
+    if(x===0xF1) continue;
+    const a=x.toString(16).toUpperCase().padStart(2,'0');
+    st('جارٍ سؤال وحدات المركبة (العناوين الطويلة) '+(x+1)+'/256…'); prog((x+1)/256);
+    await send('ATSHDA'+a+'F1',1500,true);
+    n+=takeF190(await send('22F190',2500,true));
+  }
+  return n;
+}
+async function ensureProtocol(){
+  if(isCan()) return true;
+  if(proto&&/^[1-5]$/.test(proto)){ st('المركبة تستخدم بروتوكولاً قديماً لا تدعمه القراءة الموسّعة.'); return false; }
+  // المركبة لم تحدد بروتوكولها (شائع في الكهربائية): نجرّب أنواع CAN بالترتيب
+  for(const p of ['6','8','7','9']){
+    if(stopFlag) return false;
+    st('جارٍ تجربة نوع الاتصال '+p+'…');
+    await send('ATSP'+p); await send('ATH1'); proto=p;
+    const n=is29()?await funcF190_29():await funcF190_11();
+    if(n) return true;
+    const r=await send('0100',5000);
+    if(/41/.test(r.replace(/\s/g,''))) return true;
+  }
+  proto=''; return false;
+}
+$('ext').addEventListener('click',async()=>{
+  if(busy) return; stopFlag=false; setBusy(true,true);
+  const before=RESULTS.size;
+  try{
+    if(!(await connect())) return;
+    if(!proto){ await standardRead(); }
+    if(!(await ensureProtocol())){ if(!stopFlag&&!RESULTS.size) st('لم تستجب المركبة بأي نوع اتصال قياسي. تأكد أن الإشعال أو وضع Ready شغّال.'); return; }
+    await send('ATH1'); await send('ATAT1');
+    st('المرحلة ١: سؤال عام لكل الوحدات…');
+    let n=is29()?await funcF190_29():await funcF190_11();
+    log('stage1 new: '+n);
+    if(!stopFlag){   // المرحلة ٢ تعمل دائماً في القراءة الموسّعة حتى تُكشف أي وحدة مختلفة
+      st('المرحلة ٢: سؤال الوحدات واحدة واحدة…');
+      n+=is29()?await sweep29():await sweep11();
+    }
+    if(!RESULTS.size&&!stopFlag){
+      st('المرحلة ٣: تجربة العناوين الأخرى…');
+      await send(is29()?'ATSP6':'ATSP7'); proto=is29()?'6':'7';
+      n+=is29()?await sweep29():await sweep11();
+    }
+    const added=RESULTS.size-before;
+    if(stopFlag) st('أُوقفت القراءة الموسّعة. النتائج حتى الآن في الجدول.');
+    else if(RESULTS.size) st('انتهت القراءة الموسّعة ✓ – '+(added?'أُضيفت '+added+' قراءة جديدة.':'لم تُضف وحدات جديدة.'));
+    else st('انتهت القراءة الموسّعة ولم تردّ أي وحدة برقم الشاصي. صوّر «السجل التقني» وأرسله لمسؤول الأداة.');
+  }catch(e){ log('ERROR: '+e); st(/cancel/i.test(String(e))?'أُلغي اختيار الجهاز.':'تعذّر الاتصال: '+e.message); }
+  finally{
+    // إرجاع الجهاز لإعداداته حتى تعمل القراءة العادية بعدها
+    try{ if(wr){ await send('ATD',3000); await send('ATE0'); await send('ATL0'); await send('ATS0'); await send('ATH0'); proto=''; } }catch(e){}
+    setBusy(false);
+  }
+});
+$('stop').addEventListener('click',()=>{ stopFlag=true; st('جارٍ الإيقاف…'); });
+
+// ---------- نسخ النتائج ----------
+$('copy').addEventListener('click',async()=>{
+  const s=stampVal(), ts=new Date().toLocaleString('en-GB',{hour12:false});
+  const lines=['قراءة رقم الشاصي من وحدات المركبة (تجريبي) – '+ts];
+  if(s) lines.push('الرقم المتواجد على المركبة: '+s);
+  [...RESULTS.values()].forEach(r=>lines.push(r.name+' ['+r.addr+', '+r.src+']: '+r.vin+(s?(r.vin===s?' – مطابق':' – غير مطابق'):'')));
+  lines.push($('sum').textContent);
+  try{ await navigator.clipboard.writeText(lines.join('\n')); $('actMsg').textContent='نُسخت النتائج.'; }
+  catch(e){ $('actMsg').textContent='تعذّر النسخ.'; }
+});
+try{ const h=new URLSearchParams(location.hash.slice(1)).get('vin'); if(h){ $('stamp').value=h; render(); } }catch(e){}
+window.addEventListener('pagehide',()=>{ try{ if(device&&device.gatt.connected) device.gatt.disconnect(); }catch(e){} });
+</script>
+</body>
+</html>

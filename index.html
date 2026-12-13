@@ -56,7 +56,7 @@ function onData(e){
 function send(cmd,ms){
   return new Promise(async (res)=>{
     buf=''; waiter=res;
-    const t=setTimeout(()=>{ if(waiter){ waiter=null; res(buf+' [TIMEOUT]'); } }, ms||4000);
+    const t=setTimeout(()=>{ if(waiter===res){ waiter=null; res(buf+' [TIMEOUT]'); } }, ms||4000);
     const data=new TextEncoder().encode(cmd+'\r');
     for(let i=0;i<data.length;i+=20){
       const chunk=data.slice(i,i+20);

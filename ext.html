@@ -33,7 +33,7 @@ pre{direction:ltr;overflow-wrap:anywhere;text-align:left;font-size:11px;backgrou
 <body>
 <div class="box">
   <h1>قراءة رقم الشاصي من وحدات المركبة</h1>
-  <span class="hint" style="direction:ltr;text-align:left">ext v2</span>
+  <span class="hint" style="direction:ltr;text-align:left">ext v3</span>
   <div class="warn">نسخة تجريبية للتحقق فقط – لا تُستخدم في القضايا. الأوامر قراءة فقط ولا تغيّر شيئاً في المركبة.</div>
   <span class="hint">ركّب الجهاز وشغّل الإشعال بدون تشغيل المحرك (في الكهربائية: وضع Ready أو Power ON والمركبة واقفة). «اتصال وقراءة» = القراءة العادية. «قراءة موسّعة» = تسأل وحدات المركبة الأخرى عن رقم الشاصي (قد تستغرق حتى دقيقتين).</span>
   <label for="stamp">الرقم المتواجد على المركبة (اختياري للمطابقة)</label>
@@ -192,30 +192,48 @@ $('go').addEventListener('click',async()=>{
 // ---------- القراءة الموسّعة ----------
 const is29=()=>proto==='7'||proto==='9';
 const isCan=()=>/^[6-9]$/.test(proto);
-async function funcF190_11(){ await send('ATCP18'); await send('ATSH7DF'); await send('ATCF700'); await send('ATCM700'); await send('ATST4B'); return takeF190(await send('22F190',6000)); }
+async function funcF190_11(){ await send('ATSH7DF'); await send(CAP.cra?'ATCRA7XX':'ATCRA'); await send('ATST4B'); const n=takeF190(await send('22F190',6000)); await send('ATCRA'); return n; }
 async function funcF190_29(){ await send('ATCP18'); await send('ATSHDB33F1'); await send('ATCF18DAF100'); await send('ATCM1FFFFF00'); await send('ATST4B'); return takeF190(await send('22F190',6000)); }
+
+// فحص قدرات جهاز OBD (بعض الأجهزة المقلدة لا تدعم كل الأوامر) + تجربة طلب مباشر لوحدة المحرك
+const CAP={cra:false,fc:false};
+async function probe(){
+  log('--- فحص قدرات الجهاز ---');
+  await send('ATI'); await send('AT@1');
+  CAP.cra=!/\?/.test(await send('ATCRA7XX'));      // استقبال كل العناوين 7xx
+  CAP.fc=!/\?/.test(await send('ATFCSD300000'));   // التحكم بالتدفق
+  log('cap: cra='+CAP.cra+' fc='+CAP.fc);
+  await send('ATCRA');                                // إرجاع الاستقبال للوضع الافتراضي
+  log('--- طلب مباشر لوحدة المحرك (7E0) ---');
+  await send('ATSH7E0'); await send('ATST4B');
+  const a=await send('0902',6000); takeMode09(a);
+  const b=await send('22F190',6000); takeF190(b);
+  const c=await send('1A90',6000); takeF190(c);
+  await send('ATSH7DF');
+}
 async function sweep11(){
-  await send('ATCF700'); await send('ATCM700'); await send('ATST19');
-  // التحكم بالتدفق: يُرسل لنفس عنوان الطلب (بعض الشركات مثل نيسان تردّ على عنوان غير "الطلب+8")
-  await send('ATFCSD300000'); await send('ATFCSM1');
+  await send('ATST19');
+  if(CAP.cra) await send('ATCRA7XX');
+  if(CAP.fc){ await send('ATFCSD300000'); await send('ATFCSM1'); }
   const ids=[]; for(let i=0x7E0;i<=0x7E7;i++) ids.push(i); for(let i=0x700;i<=0x7DE;i++) ids.push(i); for(let i=0x7F0;i<=0x7F7;i++) ids.push(i);
   let n=0, seen=0;
   for(let k=0;k<ids.length&&!stopFlag;k++){
     const id=ids[k].toString(16).toUpperCase();
     st('جارٍ سؤال وحدات المركبة (العناوين القصيرة) '+(k+1)+'/'+ids.length+'…'); prog((k+1)/ids.length);
-    await send('ATSH'+id,1500,true); await send('ATFCSH'+id,1500,true);
+    await send('ATSH'+id,1500,true);
+    if(!CAP.cra) await send('ATCRA'+(ids[k]+8).toString(16).toUpperCase(),1500,true);   // بدون دعم: نستقبل من العنوان+8 فقط
+    if(CAP.fc) await send('ATFCSH'+id,1500,true);
     const r=await send('22F190',2500,true);
     const c=r.replace(/\s/g,'');
-    if(!/NODATA|TIMEOUT/.test(c)&&/[0-9A-F]{6,}/.test(c)){ seen++; log('['+id+'] 22F190 < '+r.replace(/\r/g,' | ').trim()); }
+    const replied=!/NODATA|TIMEOUT|\?/.test(c)&&/[0-9A-F]{6,}/.test(c);
+    if(replied){ seen++; log('['+id+'] 22F190 < '+r.replace(/\r/g,' | ').trim()); }
     let got=takeF190(r);
-    // إذا ردّت الوحدة بدون رقم: نجرّب أمر القراءة الأقدم (KWP 1A 90)
-    if(!got&&!/NODATA|TIMEOUT/.test(c)&&/[0-9A-F]{6,}/.test(c)){
-      const r2=await send('1A90',2500,true); log('['+id+'] 1A90 < '+r2.replace(/\r/g,' | ').trim()); got=takeF190(r2);
-    }
+    if(!got&&replied){ const r2=await send('1A90',2500,true); log('['+id+'] 1A90 < '+r2.replace(/\r/g,' | ').trim()); got=takeF190(r2); }
     n+=got;
   }
   log('sweep11: ردّت '+seen+' عناوين');
-  await send('ATFCSM0');
+  if(CAP.fc) await send('ATFCSM0');
+  await send('ATCRA');
   return n;
 }
 async function sweep29(){
@@ -255,6 +273,7 @@ $('ext').addEventListener('click',async()=>{
     if(!proto){ await standardRead(); }
     if(!(await ensureProtocol())){ if(!stopFlag&&!RESULTS.size) st('لم تستجب المركبة بأي نوع اتصال قياسي. تأكد أن الإشعال أو وضع Ready شغّال.'); return; }
     await send('ATH1'); await send('ATAT1');
+    if(!is29()){ st('فحص قدرات الجهاز…'); await probe(); }
     st('المرحلة ١: سؤال عام لكل الوحدات…');
     let n=is29()?await funcF190_29():await funcF190_11();
     log('stage1 new: '+n);

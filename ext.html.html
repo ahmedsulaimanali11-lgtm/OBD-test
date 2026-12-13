@@ -33,6 +33,7 @@ pre{direction:ltr;overflow-wrap:anywhere;text-align:left;font-size:11px;backgrou
 <body>
 <div class="box">
   <h1>قراءة رقم الشاصي من وحدات المركبة</h1>
+  <span class="hint" style="direction:ltr;text-align:left">ext v2</span>
   <div class="warn">نسخة تجريبية للتحقق فقط – لا تُستخدم في القضايا. الأوامر قراءة فقط ولا تغيّر شيئاً في المركبة.</div>
   <span class="hint">ركّب الجهاز وشغّل الإشعال بدون تشغيل المحرك (في الكهربائية: وضع Ready أو Power ON والمركبة واقفة). «اتصال وقراءة» = القراءة العادية. «قراءة موسّعة» = تسأل وحدات المركبة الأخرى عن رقم الشاصي (قد تستغرق حتى دقيقتين).</span>
   <label for="stamp">الرقم المتواجد على المركبة (اختياري للمطابقة)</label>
@@ -130,7 +131,7 @@ function addResult(h,vin,src){
 // ردود خدمة الانبعاثات 09 02
 function takeMode09(raw){ const by=frames(raw); let n=0; for(const h in by){ const p=by[h]; const i=p.indexOf('4902'); if(i>=0){ if(addResult(h,hexToVin(p.slice(i+6)),'09 02')) n++; } } return n; }
 // ردود خدمة القراءة القياسية 22 F190
-function takeF190(raw){ const by=frames(raw); let n=0; for(const h in by){ const p=by[h]; const i=p.indexOf('62F190'); if(i>=0){ if(addResult(h,hexToVin(p.slice(i+6)),'22 F190')) n++; } } return n; }
+function takeF190(raw){ const by=frames(raw); let n=0; for(const h in by){ const p=by[h]; let i=p.indexOf('62F190'); if(i>=0){ if(addResult(h,hexToVin(p.slice(i+6)),'22 F190')) n++; continue; } i=p.indexOf('5A90'); if(i>=0){ if(addResult(h,hexToVin(p.slice(i+4)),'1A 90')) n++; } } return n; }
 
 // ---------- العرض ----------
 function stampVal(){ const v=$('stamp').value.toUpperCase().replace(/[\s\-]/g,''); return VINRE.test(v)?v:''; }
@@ -195,14 +196,26 @@ async function funcF190_11(){ await send('ATCP18'); await send('ATSH7DF'); await
 async function funcF190_29(){ await send('ATCP18'); await send('ATSHDB33F1'); await send('ATCF18DAF100'); await send('ATCM1FFFFF00'); await send('ATST4B'); return takeF190(await send('22F190',6000)); }
 async function sweep11(){
   await send('ATCF700'); await send('ATCM700'); await send('ATST19');
+  // التحكم بالتدفق: يُرسل لنفس عنوان الطلب (بعض الشركات مثل نيسان تردّ على عنوان غير "الطلب+8")
+  await send('ATFCSD300000'); await send('ATFCSM1');
   const ids=[]; for(let i=0x7E0;i<=0x7E7;i++) ids.push(i); for(let i=0x700;i<=0x7DE;i++) ids.push(i); for(let i=0x7F0;i<=0x7F7;i++) ids.push(i);
-  let n=0;
+  let n=0, seen=0;
   for(let k=0;k<ids.length&&!stopFlag;k++){
     const id=ids[k].toString(16).toUpperCase();
     st('جارٍ سؤال وحدات المركبة (العناوين القصيرة) '+(k+1)+'/'+ids.length+'…'); prog((k+1)/ids.length);
-    await send('ATSH'+id,1500,true);
-    n+=takeF190(await send('22F190',2500,true));
+    await send('ATSH'+id,1500,true); await send('ATFCSH'+id,1500,true);
+    const r=await send('22F190',2500,true);
+    const c=r.replace(/\s/g,'');
+    if(!/NODATA|TIMEOUT/.test(c)&&/[0-9A-F]{6,}/.test(c)){ seen++; log('['+id+'] 22F190 < '+r.replace(/\r/g,' | ').trim()); }
+    let got=takeF190(r);
+    // إذا ردّت الوحدة بدون رقم: نجرّب أمر القراءة الأقدم (KWP 1A 90)
+    if(!got&&!/NODATA|TIMEOUT/.test(c)&&/[0-9A-F]{6,}/.test(c)){
+      const r2=await send('1A90',2500,true); log('['+id+'] 1A90 < '+r2.replace(/\r/g,' | ').trim()); got=takeF190(r2);
+    }
+    n+=got;
   }
+  log('sweep11: ردّت '+seen+' عناوين');
+  await send('ATFCSM0');
   return n;
 }
 async function sweep29(){
@@ -213,7 +226,9 @@ async function sweep29(){
     const a=x.toString(16).toUpperCase().padStart(2,'0');
     st('جارٍ سؤال وحدات المركبة (العناوين الطويلة) '+(x+1)+'/256…'); prog((x+1)/256);
     await send('ATSHDA'+a+'F1',1500,true);
-    n+=takeF190(await send('22F190',2500,true));
+    const r=await send('22F190',2500,true); const c=r.replace(/\s/g,'');
+    if(!/NODATA|TIMEOUT/.test(c)&&/[0-9A-F]{6,}/.test(c)) log('[DA'+a+'F1] 22F190 < '+r.replace(/\r/g,' | ').trim());
+    n+=takeF190(r);
   }
   return n;
 }
